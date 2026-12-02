@@ -200,11 +200,6 @@ mod tests {
             "Returned pose RMSE too large: {pose_rmse} (moved-cloud RMSE = {})",
             result.rmse
         );
-        assert!(
-            result.rmse < 1e-8,
-            "ICP did not converge to low error: RMSE = {}",
-            result.rmse
-        );
         Ok(())
     }
 
@@ -250,7 +245,28 @@ mod tests {
             "expected multi-step pose accumulation, got {} iteration(s)",
             result.num_iterations
         );
+        assert!(
+            result.rmse < 1e-8,
+            "ICP did not converge to low error: RMSE = {}",
+            result.rmse
+        );
         assert_pose_close(&points_src, &points_dst, &dst_r_src, &dst_t_src, &result)
+    }
+
+    fn expected_composed_pose(
+        r_delta: &[[f64; 3]; 3],
+        t_delta: &[f64; 3],
+        r_prev: &[[f64; 3]; 3],
+        t_prev: &[f64; 3],
+    ) -> ([[f64; 3]; 3], [f64; 3]) {
+        let mut r_out = [[0.0; 3]; 3];
+        matmul33(r_delta, r_prev, &mut r_out);
+        let mut t_out = [0.0; 3];
+        mat33_mul_vec3(r_delta, t_prev, &mut t_out);
+        for (dst, delta) in t_out.iter_mut().zip(t_delta) {
+            *dst += delta;
+        }
+        (r_out, t_out)
     }
 
     #[test]
@@ -273,17 +289,12 @@ mod tests {
         // so both `R_delta * R_old` and `R_delta * t_old + t_delta` are exercised.
         let r_residual = axis_angle_to_rotation_matrix(&[0.0, 0.0, 1.0], 0.08)?;
         let t_residual = [0.03, -0.02, 0.04];
-        let mut dst_r_src = [[0.0; 3]; 3];
-        matmul33(&r_residual, &initial_rot, &mut dst_r_src);
+        let (dst_r_src, dst_t_src) =
+            expected_composed_pose(&r_residual, &t_residual, &initial_rot, &initial_trans);
         let mut init_moved = vec![[0.0; 3]; points_src.len()];
         transform_points3d(&points_src, &initial_rot, &initial_trans, &mut init_moved)?;
         let mut points_dst = vec![[0.0; 3]; points_src.len()];
         transform_points3d(&init_moved, &r_residual, &t_residual, &mut points_dst)?;
-        let mut dst_t_src = [0.0; 3];
-        mat33_mul_vec3(&r_residual, &initial_trans, &mut dst_t_src);
-        for (dst, delta) in dst_t_src.iter_mut().zip(t_residual) {
-            *dst += delta;
-        }
 
         let src_pcl = PointCloud::new(points_src.clone(), None, None);
         let dst_pcl = PointCloud::new(points_dst.clone(), None, None);
@@ -299,6 +310,54 @@ mod tests {
             },
         )?;
 
+        assert!(
+            result.rmse < 1e-8,
+            "ICP did not converge to low error: RMSE = {}",
+            result.rmse
+        );
+        assert_pose_close(&points_src, &points_dst, &dst_r_src, &dst_t_src, &result)
+    }
+
+    #[test]
+    fn test_icp_vanilla_single_iteration_non_identity_initial_pose(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        // 3x3x3 lattice spaced at 1.0 so small residual motion preserves exact correspondences in step 1.
+        let mut points_src = Vec::with_capacity(27);
+        for x in 0..3 {
+            for y in 0..3 {
+                for z in 0..3 {
+                    points_src.push([x as f64, y as f64, z as f64]);
+                }
+            }
+        }
+
+        let initial_rot = axis_angle_to_rotation_matrix(&[0.0, 1.0, 0.0], 0.6)?;
+        let initial_trans = [1.5, -0.8, 0.4];
+        let r_residual = axis_angle_to_rotation_matrix(&[0.0, 0.0, 1.0], 0.05)?;
+        let t_residual = [0.03, -0.02, 0.04];
+        let (dst_r_src, dst_t_src) =
+            expected_composed_pose(&r_residual, &t_residual, &initial_rot, &initial_trans);
+
+        let mut init_moved = vec![[0.0; 3]; points_src.len()];
+        transform_points3d(&points_src, &initial_rot, &initial_trans, &mut init_moved)?;
+        let mut points_dst = vec![[0.0; 3]; points_src.len()];
+        transform_points3d(&init_moved, &r_residual, &t_residual, &mut points_dst)?;
+
+        let src_pcl = PointCloud::new(points_src.clone(), None, None);
+        let dst_pcl = PointCloud::new(points_dst.clone(), None, None);
+
+        let result = icp_vanilla(
+            &src_pcl,
+            &dst_pcl,
+            initial_rot,
+            initial_trans,
+            ICPConvergenceCriteria {
+                max_iterations: 1,
+                tolerance: 1e-8,
+            },
+        )?;
+
+        assert_eq!(result.num_iterations, 1);
         assert_pose_close(&points_src, &points_dst, &dst_r_src, &dst_t_src, &result)
     }
 }

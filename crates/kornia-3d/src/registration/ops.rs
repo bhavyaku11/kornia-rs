@@ -145,6 +145,7 @@ pub(crate) fn find_correspondences(
 ///
 /// Because `p_next = R_delta * (R * p + t) + t_delta`, the composed transform
 /// updates on the left as `R ← R_delta * R` and `t ← R_delta * t + t_delta`.
+/// This is the row-major array equivalent of [`Pose3d::compose`](crate::pose::Pose3d::compose)`(delta, old)`.
 ///
 /// # Arguments
 ///
